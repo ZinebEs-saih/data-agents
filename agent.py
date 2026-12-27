@@ -25,7 +25,11 @@ RULES = (
     "- When analysing review scores, keep only orders with order_status = 'delivered', "
     "and count distinct orders.\n"
     "- When ranking groups, keep only groups with at least 100 orders and show the count.\n"
-    "- Return shares as percentages (0 to 100), rounded to 2 decimals."
+    "- Return shares as percentages (0 to 100), rounded to 2 decimals.\n"
+    "- PostgreSQL: cast to numeric before rounding, e.g. ROUND((expression)::numeric, 2).\n"
+    "- Monthly trends: use delivered orders only, by order_purchase_timestamp, from 2017-01-01 "
+    "to 2018-08-31 (other months are incomplete). The data contains nothing after 2018.\n"
+    "- Sales (chiffre d'affaires) = SUM(order_items.price + order_items.freight_value), delivery fees included."
 )
 
 
@@ -68,7 +72,7 @@ def run_sql(state: State):
         with psycopg.connect(DB_URL) as conn:
             cur = conn.execute(state["sql"])
             lines = [" | ".join(col.name for col in cur.description)]
-            lines += [" | ".join(str(v) for v in row) for row in cur.fetchmany(20)]
+            lines += [" | ".join(str(v) for v in row) for row in cur.fetchmany(100)]
         return {"rows": "\n".join(lines), "error": ""}
     except (sqlglot.errors.SqlglotError, psycopg.Error) as e:
         return {"error": str(e)}
