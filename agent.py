@@ -20,7 +20,12 @@ llm = OpenAI(base_url="https://api.groq.com/openai/v1", api_key=os.environ["GROQ
 RULES = (
     "- An order is late only if order_delivered_customer_date::date > "
     "order_estimated_delivery_date::date (compare dates, not times).\n"
-    "- When comparing groups, always include the count of rows in each group."
+    "- When comparing groups, always include the count of rows in each group.\n"
+    "- Amounts are in Brazilian reais (R$), never euros.\n"
+    "- When analysing review scores, keep only orders with order_status = 'delivered', "
+    "and count distinct orders.\n"
+    "- When ranking groups, keep only groups with at least 100 orders and show the count.\n"
+    "- Return shares as percentages (0 to 100), rounded to 2 decimals."
 )
 
 
