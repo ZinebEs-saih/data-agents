@@ -17,7 +17,7 @@ def make_plan(question: str, schema: str) -> list[str]:
     text = ask(
         "Tu es un planificateur d'analyse de données. Découpe la question en 2 ou 3 "
         "sous-questions simples, chacune résoluble par UNE requête SQL agrégée "
-        "(20 lignes au maximum). Réponds uniquement avec une liste JSON de textes.\n\n"
+        "(100 lignes au maximum). Réponds uniquement avec une liste JSON de textes.\n\n"
         f"Tables :\n{schema}\n\nRègles métier :\n{RULES}\n\nQuestion : {question}"
     )
     try:
