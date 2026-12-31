@@ -8,6 +8,8 @@ import streamlit as st
 
 from agent import DB_URL, agent, read_schema
 from planner import make_plan, unknown_numbers, verify, ask
+from report_pdf import to_pdf
+from upload import UPLOAD_RULES, load_files
 
 EXAMPLES = [
     "Pourquoi certaines commandes sont-elles mal notées ?",
@@ -112,25 +114,32 @@ def draw(table: pd.DataFrame, key_id: str) -> None:
     st.plotly_chart(figure, key=key_id)
 
 
-def run_analysis(question: str, plan: list[str]) -> dict:
-    schema, steps = read_schema(), []
+def run_analysis(question: str, plan: list[str], schema: str, rules: str | None) -> dict:
+    steps = []
     with st.status("Les agents travaillent…", expanded=True) as status:
         for number, step in enumerate(plan, 1):
             st.write(f"Étape {number} sur {len(plan)} : {step}")
             result = agent.invoke({"question": step, "schema": schema, "sql": "", "error": "",
-                                   "attempts": 0, "rows": "", "report": ""})
+                                   "attempts": 0, "rows": "", "report": "", "rules": rules or ""})
             steps.append({"title": step, "sql": result["sql"], "rows": result["rows"], "error": result["error"]})
         evidence = "\n\n".join(
             f"Sous-question : {s['title']}\nRésultat :\n{s['error'] or s['rows']}" for s in steps)
         st.write("Rédaction et vérification de la conclusion")
-        draft = ask("Rédige en français une conclusion courte : Conclusions, Limites, Recommandations. "
-                    "Utilise uniquement ces résultats et signale les étapes en échec.\n\n"
-                    f"Question : {question}\n\n{evidence}")
-        summary = verify(draft, evidence)
+        draft = ask(
+            "Tu es consultant. Rédige en français un rapport pour un directeur qui ne connaît pas la technique : "
+            "phrases courtes, mots simples, aucun SQL, aucun nom de table ou de colonne, pas de tableau. "
+            "Utilise exactement ces titres : '## Résumé pour la direction' (3 phrases), '## Ce que montrent les chiffres', "
+            "'## Recommandations' (3 actions au maximum, chacune avec : pourquoi, comment mesurer le résultat ; "
+            "présente-les comme des actions à tester), '## Points de prudence'. "
+            "Utilise uniquement ces résultats et dis simplement si une analyse manque.\n\n"
+            f"Question : {question}\n\n{evidence}")
+        note = ("Garde les mêmes titres et un langage simple. Les recommandations prudentes liées aux résultats "
+                "sont permises. " + ("N'invente aucune devise." if rules else "Les montants sont en réais brésiliens (R$)."))
+        summary = verify(draft, evidence, note)
         status.update(label="Analyse terminée", state="complete", expanded=False)
     report = f"# {question}\n\n{summary}\n\n# Preuves\n\n" + "\n".join(
         f"## {s['title']}\n\n```sql\n{s['sql']}\n```\n\n```text\n{s['error'] or s['rows']}\n```\n" for s in steps)
-    return {"steps": steps, "summary": summary, "report": report,
+    return {"question": question, "steps": steps, "summary": summary, "report": report,
             "missing": unknown_numbers(summary, evidence)}
 
 
@@ -138,26 +147,57 @@ state = st.session_state
 with st.sidebar:
     st.title("Pilotage e-commerce")
     st.caption("Analyse multi-agents des données Olist")
-    example = st.selectbox("Un exemple pour commencer", EXAMPLES)
-    question = st.text_area("Votre question", value=example)
+    source = st.radio("Données", ["Olist (démo)", "Mes fichiers"])
+    own = source == "Mes fichiers"
+    if state.get("source") != source:  # changing data: forget the previous analysis
+        for key in ("plan", "results"):
+            state.pop(key, None)
+        state.source = source
+    if own:
+        files = st.file_uploader("CSV ou Excel", type=["csv", "xlsx"], accept_multiple_files=True)
+        st.caption("Les noms de colonnes et les résultats sont envoyés à Groq : n'utilisez aucune donnée confidentielle ou personnelle.")
+        if files and st.button("Charger les fichiers"):
+            try:
+                state.schema, state.previews = load_files([(f.name, f.getvalue()) for f in files])
+                state.pop("plan", None)
+                state.pop("results", None)
+            except Exception as error:
+                st.error(f"Fichier illisible ou base fermée : {error}")
+        question = st.text_area("Votre question", placeholder="Ex. : quel produit se vend le plus ?")
+    else:
+        example = st.selectbox("Un exemple pour commencer", EXAMPLES)
+        question = st.text_area("Votre question", value=example)
     ask_plan = st.button("Proposer un plan", type="primary")
 
 try:
-    overview()
-    if ask_plan and question.strip():
+    if not own:
+        overview()
+    ready = not own or "schema" in state
+    if ask_plan and not ready:
+        st.info("Chargez d'abord vos fichiers.")
+    if ask_plan and ready and question.strip():
         state.pop("results", None)
         with st.spinner("Le planificateur réfléchit…"):
-            state.plan = make_plan(question, read_schema())
+            schema = state.schema if own else read_schema()
+            state.plan = make_plan(question, schema, UPLOAD_RULES) if own else make_plan(question, schema)
             state.question = question
 
     if "plan" not in state:
-        home_charts()
+        if not own:
+            home_charts()
+        elif "previews" in state:
+            for name, preview in state.previews.items():
+                st.markdown(f"**{name}** (aperçu)")
+                st.dataframe(preview, hide_index=True)
+        else:
+            st.info("Ajoutez un fichier CSV ou Excel dans la barre de gauche, puis cliquez sur « Charger les fichiers ».")
     else:
         st.subheader(state.question)
         with st.expander("Plan d'analyse", expanded="results" not in state):
             st.markdown("\n".join(f"{n}. {step}" for n, step in enumerate(state.plan, 1)))
             if st.button("Valider et lancer l'analyse", type="primary"):
-                state.results = run_analysis(state.question, state.plan)
+                state.results = run_analysis(state.question, state.plan,
+                                             state.schema if own else read_schema(), UPLOAD_RULES if own else None)
 except (Exception, SystemExit) as error:
     st.error(f"L'action a échoué. Vérifiez que Docker est ouvert et votre limite Groq. Détail : {error}")
 
@@ -170,7 +210,9 @@ if "results" in state:
             st.markdown(results["summary"].replace("$", "\\$"))  # R$ is not a formula
         if results["missing"]:
             st.warning("Chiffres à vérifier à la main : " + ", ".join(results["missing"]))
-        st.download_button("Télécharger le rapport", results["report"], "rapport.md")
+        st.download_button("Télécharger le rapport PDF", to_pdf(results["question"], results["summary"],
+                           [(s["title"], to_table(s["rows"])) for s in results["steps"] if not s["error"]]), "rapport.pdf",
+                           "application/pdf", type="primary")
     for number, (tab, step) in enumerate(zip(step_tabs, results["steps"]), 1):
         with tab:
             st.markdown(f"**{step['title']}**")
@@ -183,6 +225,6 @@ if "results" in state:
                     draw(table, f"chart_{number}")
             else:
                 st.info("Aucune ligne trouvée.")
-            with st.expander("Voir le tableau et la requête SQL"):
+            with st.expander("Détails techniques (tableau et requête SQL)"):
                 st.dataframe(table, hide_index=True)
                 st.code(step["sql"], language="sql")
